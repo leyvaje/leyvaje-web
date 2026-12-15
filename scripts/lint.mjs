@@ -9,7 +9,15 @@ const pages = [
   'chillbill/index.html',
   'chillbill/support/index.html',
   'chillbill/privacy/index.html',
+  'public/two-in-flow/index.html',
+  'public/two-in-flow/privacy/index.html',
+  'public/two-in-flow/terms/index.html',
+  'public/two-in-flow/imprint/index.html',
 ];
+// App websites get structure and link checks.
+const appSites = ['chillbill/', 'public/two-in-flow/'];
+// Sites whose relative links break because Vercel drops trailing slashes.
+const absoluteLinkSites = ['public/two-in-flow/'];
 const issues = [];
 
 for (const relativePage of pages) {
@@ -26,7 +34,7 @@ for (const relativePage of pages) {
     if (!pattern.test(html)) issues.push(`${relativePage}: ${message}`);
   }
 
-  if (relativePage.startsWith('chillbill/')) {
+  if (appSites.some((site) => relativePage.startsWith(site))) {
     const h1Count = (html.match(/<h1(?:\s|>)/gi) ?? []).length;
     if (h1Count !== 1) issues.push(`${relativePage}: expected one h1, found ${h1Count}`);
 
@@ -41,27 +49,51 @@ for (const relativePage of pages) {
       if (reference === '/') continue;
       if (/^(?:https?:|mailto:|tel:|#|data:)/.test(reference)) continue;
       const cleanReference = reference.split(/[?#]/)[0];
-      const localPath = cleanReference.startsWith('/')
-        ? path.join(root, cleanReference)
-        : path.resolve(path.dirname(filename), cleanReference);
-      const candidate = path.extname(localPath) ? localPath : path.join(localPath, 'index.html');
-      try {
-        await access(candidate);
-      } catch {
-        issues.push(`${relativePage}: local reference not found: ${reference}`);
+      if (
+        !cleanReference.startsWith('/') &&
+        absoluteLinkSites.some((site) => relativePage.startsWith(site))
+      ) {
+        issues.push(`${relativePage}: use an absolute path instead of ${reference}`);
+        continue;
       }
+      // Pages in public/ are served from the site root.
+      const siteRoot = relativePage.startsWith('public/') ? path.join(root, 'public') : root;
+      const localPath = cleanReference.startsWith('/')
+        ? path.join(siteRoot, cleanReference)
+        : path.resolve(path.dirname(filename), cleanReference);
+      // cleanUrls serves /page from page.html or page/index.html.
+      const candidates = path.extname(localPath)
+        ? [localPath]
+        : [path.join(localPath, 'index.html'), `${localPath}.html`];
+      let found = false;
+      for (const candidate of candidates) {
+        try {
+          await access(candidate);
+          found = true;
+          break;
+        } catch {
+          // Try the next candidate.
+        }
+      }
+      if (!found) issues.push(`${relativePage}: local reference not found: ${reference}`);
     }
   }
 }
 
-const css = await readFile(path.join(root, 'chillbill/assets/chillbill.css'), 'utf8');
-const openingBraces = (css.match(/{/g) ?? []).length;
-const closingBraces = (css.match(/}/g) ?? []).length;
-if (openingBraces !== closingBraces) issues.push('chillbill.css: unbalanced braces');
+for (const stylesheet of [
+  'chillbill/assets/chillbill.css',
+  'public/two-in-flow/assets/two-in-flow.css',
+  'public/two-in-flow/assets/legal.css',
+]) {
+  const css = await readFile(path.join(root, stylesheet), 'utf8');
+  const openingBraces = (css.match(/{/g) ?? []).length;
+  const closingBraces = (css.match(/}/g) ?? []).length;
+  if (openingBraces !== closingBraces) issues.push(`${stylesheet}: unbalanced braces`);
+}
 
 if (issues.length > 0) {
   console.error(issues.join('\n'));
   process.exitCode = 1;
 } else {
-  console.log(`Validated ${pages.length} HTML pages and ChillBill CSS.`);
+  console.log(`Validated ${pages.length} HTML pages and CSS files.`);
 }
